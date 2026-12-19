@@ -22,12 +22,19 @@ export ALETHICINSIGHT_API_BASE_URL=http://localhost:8902
 ```powershell
 # PowerShell：仅本地示例，不是线上地址
 $env:ALETHICINSIGHT_API_BASE_URL = 'http://localhost:8902'
+$env:ALETHICINSIGHT_CONFIG_DIR = Join-Path $env:LOCALAPPDATA ("AlethicInsight-" + [guid]::NewGuid().ToString("N"))
+alethicinsight-cli --version
+alethicinsight-mcp --version
+alethicinsight-cli auth login
+alethicinsight-cli auth status --json
 ```
 
-首次登录前，先在仓库根目录运行以下命令，显式创建仓库外全新私有 `ALETHICINSIGHT_CONFIG_DIR`；不要读取或复制默认/历史凭据。后续命令在同一终端运行，MCP Host 使用同一目录。**登录必须由本人在 Agent/MCP 会话外完成**，在可信成员网页核对授权，再将一次性 code 输入 CLI 隐藏提示，不把凭据交给 Agent。
+每次独立演练只生成一次路径。请给 CLI 指定仓库外的**新路径**，由它在登录时创建专用目录。后续命令和 MCP Host 必须使用同一目录。不要读取或复制默认或历史凭据。**登录必须由本人在 Agent/MCP 会话外完成**，在可信成员网页核对授权，再将一次性 code 输入 CLI 隐藏提示，不把凭据交给 Agent。
+
+以下是 POSIX shell 示例。在同一终端里运行，保留上文配置的服务根。
 
 ```sh
-export ALETHICINSIGHT_CONFIG_DIR="$(python -c 'from pathlib import Path; import tempfile; root = Path.cwd().resolve(); base = Path(tempfile.gettempdir()).resolve(); assert base != root and root not in base.parents; print(tempfile.mkdtemp(prefix="alethicinsight-member-", dir=base))')"
+export ALETHICINSIGHT_CONFIG_DIR="$(python -c 'from pathlib import Path; import tempfile; root = Path.cwd().resolve(); base = Path(tempfile.gettempdir()).resolve(); assert base != root and root not in base.parents; print(Path(tempfile.mkdtemp(prefix="alethicinsight-member-", dir=base)) / "cli")')"
 test -n "$ALETHICINSIGHT_CONFIG_DIR" || exit 1
 alethicinsight-cli auth login
 alethicinsight-cli auth status --json
@@ -64,12 +71,14 @@ base 优先使用 `ALETHICINSIGHT_API_BASE_URL`，兼容依次回退 `ALETHIC_AP
 
 凭据是短时明文文件，不是系统钥匙串：
 
-- Windows：`%LOCALAPPDATA%/AlethicInsight/credentials.json`。使用系统 PowerShell/.NET 清除继承及全部旧显式访问规则，最终只允许当前用户 FullControl，并重新读取验证；所有者不符或安全设置失败则拒绝保存。
+- Windows 默认使用 `%LOCALAPPDATA%/AlethicInsight/credentials.json`。直接调用 Windows API，在创建目录和临时文件时指定仅当前用户可访问，写入前和替换后核验所有者、禁用继承和唯一的 FullControl 规则。无需 PowerShell。只对本人拥有、空且专用的既有目录尝试收紧权限，读取时不修复权限。
 - POSIX：`${XDG_CONFIG_HOME:-~/.config}/alethicinsight/credentials.json`，目录 0700、文件 0600。
 - `ALETHICINSIGHT_CONFIG_DIR` 优先，兼容 `ALETHIC_CONFIG_DIR`；必须指定专用目录，不得用项目根目录、home 或共享目录。链接、Windows reparse point、硬链接文件、设备/非普通文件等危险路径拒绝处理。
 - 没有显式目录配置且新凭据不存在时，可读取旧 `Alethic` / `alethic` 目录。旧文件必须通过 base、有效期与字段校验，且新目录无退出屏障。显式目录绝不回退旧目录。
 
 `auth status` 实际请求 `/me`；`auth scopes` 仅为本地 scope 快照。`auth logout` 尝试 `DELETE /api/v1/auth/cli/grants/self` 自撤销当前 grant，不请求其他 grant 或网页 session 权限；只有服务端明确 `revoked:true` 才返回 `server_revoked:true`。网络失败、拒绝或缺失凭据仍删除本地凭据并返回 `server_revoked:false`，不回显服务端正文。退出会持久保存旧目录回退屏障，防止旧 token 复活；存储操作失败会报错，不假称退出成功。所有业务命令（包括 logout）均需先配置 base。不要手动删除屏障或备份、同步、提交凭据目录。
+
+交互登录在打开网页前先用空文件试写。如果出现 `CREDENTIAL_STORAGE_FAILED`（5），请检查是否选择了专用的新路径。在凭据交换后保存失败时，CLI 尝试撤销刚签发的授权。如果返回 `server_revoked:false`，请在成员网页的“我的 CLI 授权”中检查并撤销。
 
 ## 申请边界
 
@@ -91,7 +100,7 @@ MCP 启动与 `tools/list` 不要求连接服务。调用工具时通过相同�
 
 ## 输出和独立包验证
 
-`--json` / `--non-interactive` 可放在命令前后；JSON 模式 stdout 严格一个 JSON 值（`--help` 除外）。诊断仅 stderr，错误不原样回显服务端正文。退出码：0 成功；2 参数或配置错误；3 未认证/过期；4 无权限；5 I/O 或 API 不可用；6 校验失败；7 状态冲突或必须网页确认。
+`--json` / `--non-interactive` 可放在命令前后；JSON 模式 stdout 严格一个 JSON 值（`--help`、`--version` 除外）。诊断仅 stderr，错误不原样回显服务端正文。退出码：0 成功；2 参数或配置错误；3 未认证/过期；4 无权限；5 I/O 或 API 不可用；6 校验失败；7 状态冲突或必须网页确认。
 
 从仓库根目录进入包目录，在专用开发虚拟环境执行完整包测试，不需要安装或启动本仓 `server/` 或考试源码，也不加载服务端的 `conftest.py`：
 
@@ -104,4 +113,4 @@ python -m pip wheel --no-deps . --wheel-dir dist
 
 `tests` 包含 CLI loopback HTTP、凭据权限与链接防护、MCP 协议/注入/脱敏/超时，以及构建 wheel 后在干净 venv 中的当前解释器和影子模块防护测试。仅使用 loopback 和合成凭据，不读真实凭据，不依赖考试 app。`test` extra 仅安装测试和本地 wheel 构建工具，不引入服务端运行依赖。
 
-构建后可在另一干净 venv 安装 `dist/alethicinsight_cli-0.1.1-py3-none-any.whl`，运行 `alethicinsight-cli --help`、`alethicinsight-mcp --help`；测试同时验证安装后的真实 CLI → HTTP 与 MCP → CLI → HTTP 链路。生产部署、真实授权、实际浏览器最终确认和所有系统版本的 ACL 行为仍需单独验收。
+构建后可在另一干净 venv 安装 `dist/alethicinsight_cli-0.1.2-py3-none-any.whl`，运行 `alethicinsight-cli --help`、`alethicinsight-mcp --help`；测试同时验证安装后的真实 CLI → HTTP 与 MCP → CLI → HTTP 链路。生产部署、真实授权、实际浏览器最终确认和所有系统版本的 ACL 行为仍需单独验收。

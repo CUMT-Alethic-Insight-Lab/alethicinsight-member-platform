@@ -1,4 +1,42 @@
-# 显式跨仓 HTTP 组合验收
+# 成员平台集成验收
+
+## 已安装包的 SDK 与浏览器验收
+
+`test_member_mcp_host.py` 只启动本机回环服务与临时数据库。两个测试都用已安装的 CLI。只在测试进程里固定请求标识、模拟终端输入并接管浏览器启动，授权码兑换、权限检查、持久化与撤销都通过实际实现。
+
+| 用例 | 验收内容 |
+| --- | --- |
+| `test_installed_member_mcp` | Python MCP SDK 通过 stdio 协商、列出并调用全部 7 个工具。用中文检索与准备草稿，CLI 能读取同一份草稿。退出后原 MCP 会话再请求应被拒绝。 |
+| `test_installed_member_browser` | 两个隔离 Chromium 上下文分别登录临时成员和管理员、修改初始密码。成员在网页授权，CLI 试校验并准备草稿。浏览器载入草稿，检查未确认不能提交，再勾选确认、提交与审批，CLI 回读结果。 |
+
+在有成员服务测试依赖的独立开发环境中，从仓库根目录运行。下面的 `mcp` 与 `playwright` 只供测试驱动使用。另建的 `.venv-cli-check` 只安装 wheel。首次在空目录构建，如已有同名测试环境，请另选新名称。不要把 `MEMBER_PLATFORM_TEST_BIN_DIR` 指向不可信的程序目录。
+
+```sh
+python -m pip install -r server/requirements.txt 'setuptools>=68' wheel 'mcp==1.28.0' 'playwright==1.58.0'
+python -m playwright install chromium
+python -m pip wheel --no-deps --no-index --no-build-isolation ./infra/interface/alethicinsight-cli -w dist
+python -m venv .venv-cli-check
+```
+
+在 POSIX shell 继续运行
+
+```sh
+export MEMBER_PLATFORM_TEST_BIN_DIR="$PWD/.venv-cli-check/bin"
+"$MEMBER_PLATFORM_TEST_BIN_DIR/python" -m pip install --no-deps --no-index dist/alethicinsight_cli-0.1.2-py3-none-any.whl
+python -m pytest -q -ra integration/test_member_mcp_host.py
+```
+
+在 Windows PowerShell 继续运行
+
+```powershell
+$env:MEMBER_PLATFORM_TEST_BIN_DIR = (Resolve-Path .venv-cli-check/Scripts).Path
+& "$env:MEMBER_PLATFORM_TEST_BIN_DIR/python.exe" -m pip install --no-deps --no-index dist/alethicinsight_cli-0.1.2-py3-none-any.whl
+python -m pytest -q -ra integration/test_member_mcp_host.py
+```
+
+若已安装 Chrome，可省略下载 Chromium，并在测试前设 `MEMBER_PLATFORM_TEST_BROWSER=chrome`。Windows 测试虚拟环境路径中请避免 `#!`，否则 pip 生成的启动器可能直接退出。受限环境无法创建硬链接或目录联接时，单元测试会列出跳过项。持续集成要求真实链接测试和 Node 测试无跳过。上述自动化用例不涉及线上账号、外部模型或真实用户的人工确认。
+
+## 显式跨仓 HTTP 组合验收
 
 成员平台与考试平台是独立仓库、独立服务。`test_cross_product_http.py` 不属于普通成员测试；只有明确提供考试平台源码 checkout 时才运行。CLI/MCP 仍为成员仓内的内部接口包，不需要第三个仓库。
 

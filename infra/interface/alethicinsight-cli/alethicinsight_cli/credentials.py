@@ -4,9 +4,9 @@ import math
 import os
 from pathlib import Path
 import stat
-import subprocess
 import tempfile
 import time
+from contextlib import contextmanager
 
 from .client import CliError, normalize_base
 
@@ -51,44 +51,30 @@ def safe_path(path, directory=False):
     return path
 
 
+def _private_descriptor(actual, sid, directory):
+    # Compare the full owner and protected DACL. AI is a control flag, not an
+    # inherited access rule. An inherited ACE (ID) is never accepted.
+    if not sid or not sid.startswith("S-1-"):
+        return False
+    return any(
+        actual == f"O:{sid}D:{control}(A;{flags};FA;;;{sid})"
+        for control in ("P", "PAI")
+        for flags in (("", "OICI") if directory else ("",))
+    )
+
+
 def windows_private_path(path, directory=False, secure=False):
-    escaped = str(path).replace("'", "''")
-    script = (
-        "$ErrorActionPreference='Stop';"
-        f"$p='{escaped}';"
-        "$sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User;"
-    )
-    if secure:
-        inheritance = "ContainerInherit,ObjectInherit" if directory else "None"
-        script += (
-            "$acl=Get-Acl -LiteralPath $p;"
-            "if($acl.GetOwner([System.Security.Principal.SecurityIdentifier]) -ne $sid){throw 'Unsafe credential owner'};"
-            "$acl.SetAccessRuleProtection($true,$false);"
-            "foreach($old in @($acl.GetAccessRules($true,$false,[System.Security.Principal.SecurityIdentifier])))"
-            "{$acl.RemoveAccessRuleSpecific($old)};"
-            f"$rule=New-Object System.Security.AccessControl.FileSystemAccessRule($sid,'FullControl','{inheritance}','None','Allow');"
-            "$acl.AddAccessRule($rule);"
-            f"[System.IO.{'Directory' if directory else 'File'}]::SetAccessControl($p,$acl);"
-        )
-    script += (
-        "$actual=Get-Acl -LiteralPath $p;"
-        "$rules=@($actual.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]) | "
-        "ForEach-Object { @{sid=$_.IdentityReference.Value; inherited=$_.IsInherited; "
-        "type=$_.AccessControlType.ToString(); rights=$_.FileSystemRights.ToString()} });"
-        "@{owner=$actual.GetOwner([System.Security.Principal.SecurityIdentifier]).Value; "
-        "current_user=$sid.Value; protected=$actual.AreAccessRulesProtected; rules=$rules} | ConvertTo-Json -Depth 4 -Compress"
-    )
-    result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-                            check=True, capture_output=True, text=True)
-    try:
-        actual = json.loads(result.stdout)
-        sid = actual["current_user"]
-        if not isinstance(sid, str) or not sid or actual["owner"] != sid or actual["protected"] is not True or actual["rules"] != [
-            {"sid": sid, "inherited": False, "type": "Allow", "rights": "FullControl"}
-        ]:
-            raise ValueError()
-    except (ValueError, TypeError, KeyError):
-        raise OSError("Unsafe final credential ACL") from None
+    from . import _winacl
+
+    sid = _winacl.current_sid()
+    actual = _winacl.descriptor(path)
+    if _private_descriptor(actual, sid, directory):
+        return
+    if secure and directory and actual.startswith(f"O:{sid}D:") and not any(path.iterdir()):
+        _winacl.restrict_empty_directory(path)
+        if _private_descriptor(_winacl.descriptor(path), sid, directory):
+            return
+    raise OSError("Unsafe final credential ACL")
 
 
 def verify_private_path(path, directory=False):
@@ -136,37 +122,69 @@ class CredentialStore:
             if expiry_timestamp(value.get("expires_at")) <= time.time():
                 raise ValueError()
             return value
-        except (OSError, ValueError, TypeError, CliError, subprocess.SubprocessError):
+        except (OSError, ValueError, TypeError, CliError):
             raise auth_required() from None
 
-    def _write(self, path, content):
-        temporary = None
+    def prepare(self):
+        """Check the store before requesting a grant, then again before writing."""
         try:
-            safe_path(self.directory, directory=True)
-            safe_path(path)
-            if self.directory.absolute() in (Path.home().absolute(), Path.cwd().absolute()) or self.directory.absolute() == self.directory.absolute().parent:
+            directory = safe_path(self.directory, directory=True)
+            if directory in (Path.home().absolute(), Path.cwd().absolute(), directory.parent):
                 raise OSError("Credential directory must be dedicated")
-            self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-            if any(item.name not in {"credentials.json", "legacy-disabled"} for item in self.directory.iterdir()):
+            safe_path(self.path)
+            safe_path(self.block_path)
+            if not directory.exists():
+                directory.parent.mkdir(parents=True, exist_ok=True)
+                if os.name == "nt":
+                    from . import _winacl
+                    _winacl.create_directory(directory)
+                else:
+                    directory.mkdir(mode=0o700)
+            safe_path(directory, directory=True)
+            if any(item.name not in {"credentials.json", "legacy-disabled"} for item in directory.iterdir()):
                 raise OSError("Credential directory is not dedicated")
-            private_path(self.directory, directory=True)
-            fd, temporary = tempfile.mkstemp(prefix="credentials-", dir=self.directory)
-            os.close(fd)
-            temporary = Path(temporary)
-            private_path(temporary)
-            temporary.write_text(content, encoding="utf-8")
+            private_path(directory, directory=True)
+            verify_private_path(directory, directory=True)
+        except OSError:
+            raise CliError("CREDENTIAL_STORAGE_FAILED",
+                           "Cannot secure the credential directory. Set ALETHICINSIGHT_CONFIG_DIR "
+                           "to a new, dedicated path under a private folder.", 5) from None
+
+    @contextmanager
+    def _staged(self, content):
+        self.prepare()
+        try:
+            if os.name == "nt":
+                from . import _winacl
+                fd, temporary = _winacl.create_temporary(self.directory)
+            else:
+                fd, name = tempfile.mkstemp(prefix="credentials-", dir=self.directory)
+                temporary = Path(name)
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    if os.name != "nt":
+                        os.fchmod(stream.fileno(), 0o600)
+                    verify_private_path(temporary)
+                    stream.write(content.encode("utf-8"))
+                yield temporary
+            finally:
+                temporary.unlink(missing_ok=True)
+        except OSError:
+            raise CliError("CREDENTIAL_STORAGE_FAILED", "Could not secure local credentials; no token was printed.", 5) from None
+
+    def check_writable(self):
+        with self._staged(""):
+            pass
+
+    def _write(self, path, content):
+        with self._staged(content) as temporary:
             safe_path(path)
             os.replace(temporary, path)
             try:
-                private_path(path)
-            except (OSError, subprocess.SubprocessError):
+                verify_private_path(path)
+            except OSError:
                 safe_path(path).unlink(missing_ok=True)
                 raise
-        except (OSError, subprocess.SubprocessError):
-            raise CliError("CREDENTIAL_STORAGE_FAILED", "Could not secure local credentials; no token was printed.", 5) from None
-        finally:
-            if temporary is not None:
-                Path(temporary).unlink(missing_ok=True)
 
     def save(self, base, value):
         token = value.get("token")

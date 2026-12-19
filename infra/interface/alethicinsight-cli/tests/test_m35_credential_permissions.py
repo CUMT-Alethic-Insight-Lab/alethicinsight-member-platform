@@ -2,7 +2,6 @@ import json
 import os
 from pathlib import Path
 import stat
-import subprocess
 import time
 import types
 
@@ -20,29 +19,32 @@ def security_state(path):
     if os.name != "nt":
         info = path.stat()
         return info.st_uid, stat.S_IMODE(info.st_mode)
-    escaped = str(path).replace("'", "''")
-    return subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-         f"(Get-Acl -LiteralPath '{escaped}').Sddl"],
-        check=True, capture_output=True, text=True,
-    ).stdout.strip()
+    from alethicinsight_cli import _winacl
+    return _winacl.descriptor(path)
 
 
 def make_public(path, directory=False):
     if os.name != "nt":
         path.chmod(0o755 if directory else 0o644)
         return
-    escaped = str(path).replace("'", "''")
-    script = (
-        "$ErrorActionPreference='Stop';"
-        f"$p='{escaped}';$acl=Get-Acl -LiteralPath $p;"
-        "$everyone=New-Object System.Security.Principal.SecurityIdentifier('S-1-1-0');"
-        "$rule=New-Object System.Security.AccessControl.FileSystemAccessRule($everyone,'Read','Allow');"
-        "$acl.AddAccessRule($rule);"
-        f"[System.IO.{'Directory' if directory else 'File'}]::SetAccessControl($p,$acl)"
-    )
-    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-                   check=True, capture_output=True, text=True)
+    # Build the negative fixture with an extra reader at creation. Some managed
+    # filesystems ignore later DACL updates, even when the write reports success.
+    from alethicinsight_cli import _winacl
+    original = path.with_name("private-original")
+    path.rename(original)
+    with pytest.MonkeyPatch.context() as patch:
+        private = _winacl._private_descriptor
+        patch.setattr(_winacl, "_private_descriptor", lambda d: private(d) + "(A;;FR;;;WD)")
+        if directory:
+            _winacl.create_directory(path)
+            for child in original.iterdir():
+                child.rename(path / child.name)
+        else:
+            fd, temporary = _winacl.create_temporary(path.parent)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(original.read_bytes())
+            temporary.rename(path)
+    assert "(A;;FR;;;WD)" in security_state(path)
 
 
 @pytest.mark.parametrize("legacy", [False, True])
@@ -54,10 +56,9 @@ def test_load_rejects_public_credentials_without_reading_or_repairing(tmp_path, 
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     store = credentials.CredentialStore()
     path = store.legacy_path if legacy else store.path
-    path.parent.mkdir()
-    credentials.private_path(path.parent, directory=True)
-    path.write_text(json.dumps({"base_url": BASE, "token": "test-only-token", "expires_at": time.time() + 300, "scopes": []}))
-    credentials.private_path(path)
+    with monkeypatch.context() as config:
+        config.setenv("ALETHICINSIGHT_CONFIG_DIR", str(path.parent))
+        credentials.CredentialStore().save(BASE, {"token": "test-only-token", "expires_at": time.time() + 300, "scopes": []})
     assert store.load(BASE)["token"] == "test-only-token"
     insecure = path.parent if directory else path
     make_public(insecure, directory=directory)
@@ -71,6 +72,36 @@ def test_load_rejects_public_credentials_without_reading_or_repairing(tmp_path, 
     assert security_state(insecure) == before
 
 
+@pytest.mark.parametrize("kind", ["hardlink", "barrier", "reparse", "parent-reparse"])
+def test_unsafe_metadata_blocks_store_before_io(tmp_path, monkeypatch, kind):
+    monkeypatch.setenv("ALETHICINSIGHT_CONFIG_DIR", str(tmp_path / "private"))
+    store = credentials.CredentialStore()
+    store.save(BASE, {"token": "test-only-token", "expires_at": time.time() + 300, "scopes": []})
+    store.block_path.touch()
+    original = Path.lstat
+    target = {"hardlink": store.path, "barrier": store.block_path,
+              "reparse": store.directory, "parent-reparse": tmp_path}[kind]
+
+    def metadata(path):
+        info = original(path)
+        if path == target:
+            return types.SimpleNamespace(st_mode=info.st_mode, st_nlink=2,
+                                         st_file_attributes=0x400 if "reparse" in kind else 0)
+        return info
+
+    monkeypatch.setattr(Path, "lstat", metadata)
+    monkeypatch.setattr(Path, "read_text", lambda *a, **kw: pytest.fail("unsafe read"))
+    monkeypatch.setattr(credentials, "private_path", lambda *a, **kw: pytest.fail("unsafe write"))
+    with pytest.raises(CliError):
+        store.load(BASE)
+    with pytest.raises(CliError):
+        store.save(BASE, {"token": "new-token", "expires_at": time.time() + 300, "scopes": []})
+    with pytest.raises(CliError):
+        store.delete()
+    assert store.path.exists()
+
+
+
 def test_public_fallback_barrier_is_not_a_credential(tmp_path, monkeypatch):
     monkeypatch.setenv("ALETHICINSIGHT_CONFIG_DIR", str(tmp_path / "config"))
     store = credentials.CredentialStore()
@@ -80,13 +111,13 @@ def test_public_fallback_barrier_is_not_a_credential(tmp_path, monkeypatch):
     assert store.load(BASE)["token"] == "test-only-token"
 
 
-def test_linked_fallback_barrier_is_rejected(tmp_path, monkeypatch):
+def test_linked_fallback_barrier_is_rejected(tmp_path, monkeypatch, hardlink):
     monkeypatch.setenv("ALETHICINSIGHT_CONFIG_DIR", str(tmp_path / "config"))
     store = credentials.CredentialStore()
     store.save(BASE, {"token": "test-only-token", "expires_at": time.time() + 300, "scopes": []})
     target = tmp_path / "marker"
     target.write_text("Legacy credential fallback disabled.\n")
-    os.link(target, store.block_path)
+    hardlink(target, store.block_path)
     with pytest.raises(CliError):
         store.load(BASE)
 
@@ -111,9 +142,47 @@ def test_load_acl_inspection_failure_requires_login(tmp_path, monkeypatch):
     store.save(BASE, {"token": "test-only-token", "expires_at": time.time() + 300, "scopes": []})
 
     def fail(*args, **kwargs):
-        raise subprocess.CalledProcessError(1, "powershell.exe")
+        raise OSError("ACL inspection failed")
 
     monkeypatch.setattr(credentials, "verify_private_path", fail)
     with pytest.raises(CliError) as exc:
         store.load(BASE)
     assert exc.value.payload["error"]["code"] == "AUTH_REQUIRED"
+
+
+def test_stage_must_be_private_before_write(tmp_path, monkeypatch):
+    monkeypatch.setenv("ALETHICINSIGHT_CONFIG_DIR", str(tmp_path / "private"))
+    store = credentials.CredentialStore()
+    store.save(BASE, {"token": "existing", "expires_at": time.time() + 300, "scopes": []})
+    before = store.path.read_bytes()
+    original = credentials.verify_private_path
+    checked = []
+
+    def inspect(path, directory=False):
+        if path.name.startswith("credentials-"):
+            checked.append(path.stat().st_size)
+            raise OSError("ACL rejected")
+        original(path, directory)
+
+    monkeypatch.setattr(credentials, "verify_private_path", inspect)
+    with pytest.raises(CliError) as exc:
+        store.save(BASE, {"token": "replacement", "expires_at": time.time() + 300, "scopes": []})
+    assert exc.value.payload["error"]["code"] == "CREDENTIAL_STORAGE_FAILED"
+    assert checked == [0]
+    assert list(store.directory.iterdir()) == [store.path]
+    assert store.path.read_bytes() == before
+
+
+@pytest.mark.parametrize("foreign_owner", [False, True])
+def test_existing_directory_never_trusts_write_success(tmp_path, monkeypatch, foreign_owner):
+    import alethicinsight_cli
+
+    sid = "S-1-5-21-123"
+    owner = "S-1-5-21-456" if foreign_owner else sid
+    attempts = []
+    backend = types.SimpleNamespace(current_sid=lambda: sid, restrict_empty_directory=attempts.append,
+                                    descriptor=lambda _: f"O:{owner}D:P(A;;FA;;;SY)(A;;FA;;;{sid})")
+    monkeypatch.setattr(alethicinsight_cli, "_winacl", backend, raising=False)
+    with pytest.raises(OSError, match="Unsafe final"):
+        credentials.windows_private_path(tmp_path, directory=True, secure=True)
+    assert attempts == ([] if foreign_owner else [tmp_path])

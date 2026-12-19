@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 
@@ -8,3 +10,15 @@ def isolated_configuration(monkeypatch, tmp_path):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+
+
+@pytest.fixture
+def hardlink():
+    def create(source, destination):
+        try:
+            os.link(source, destination)
+        except PermissionError as exc:
+            if os.name != "nt" or exc.winerror not in (5, 1314):
+                raise
+            pytest.skip(f"Windows denied creating a real hard link (WinError {exc.winerror})")
+    return create
