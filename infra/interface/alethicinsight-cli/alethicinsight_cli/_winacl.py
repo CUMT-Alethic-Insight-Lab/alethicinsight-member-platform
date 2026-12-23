@@ -39,7 +39,8 @@ _dacl = _bind(_advapi, "GetSecurityDescriptorDacl", BOOL, LPVOID, ct.POINTER(BOO
 _set = _bind(_advapi, "SetNamedSecurityInfoW", DWORD, LPCWSTR, DWORD, DWORD, LPVOID, LPVOID, LPVOID, LPVOID)
 
 _FILE_OBJECT = 1
-_OWNER_DACL = 0x01 | 0x04
+_OWNER = 0x01
+_OWNER_DACL = _OWNER | 0x04
 _PROTECTED_DACL = 0x80000000 | 0x04
 _TOKEN_QUERY = 8
 _TOKEN_USER = 1
@@ -59,6 +60,12 @@ def _take_string(pointer):
         return ct.wstring_at(pointer)
     finally:
         _free(pointer)
+
+
+def _descriptor_text(sd, information):
+    result = LPVOID()
+    _check(_format(sd, 1, information, ct.byref(result), None))
+    return _take_string(result)
 
 
 def current_sid():
@@ -86,9 +93,7 @@ def descriptor(path):
     if error:
         raise ct.WinError(error)
     try:
-        text = LPVOID()
-        _check(_format(sd, 1, _OWNER_DACL, ct.byref(text), None))
-        return _take_string(text)
+        return _descriptor_text(sd, _OWNER_DACL)
     finally:
         _free(sd)
 
@@ -101,6 +106,12 @@ def _security(sddl):
         yield _SecurityAttributes(ct.sizeof(_SecurityAttributes), sd, False)
     finally:
         _free(sd)
+
+
+def sddl_sid(sid):
+    """Use the same Windows SID spelling as a returned descriptor."""
+    with _security(f"O:{sid}") as attrs:
+        return _descriptor_text(attrs.descriptor, _OWNER).removeprefix("O:")
 
 
 def _private_descriptor(directory):

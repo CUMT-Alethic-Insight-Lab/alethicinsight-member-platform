@@ -180,9 +180,28 @@ def test_existing_directory_never_trusts_write_success(tmp_path, monkeypatch, fo
     sid = "S-1-5-21-123"
     owner = "S-1-5-21-456" if foreign_owner else sid
     attempts = []
-    backend = types.SimpleNamespace(current_sid=lambda: sid, restrict_empty_directory=attempts.append,
+    backend = types.SimpleNamespace(current_sid=lambda: sid, sddl_sid=lambda value: value,
+                                    restrict_empty_directory=attempts.append,
                                     descriptor=lambda _: f"O:{owner}D:P(A;;FA;;;SY)(A;;FA;;;{sid})")
     monkeypatch.setattr(alethicinsight_cli, "_winacl", backend, raising=False)
     with pytest.raises(OSError, match="Unsafe final"):
         credentials.windows_private_path(tmp_path, directory=True, secure=True)
     assert attempts == ([] if foreign_owner else [tmp_path])
+
+
+@pytest.mark.parametrize("numeric,alias", [
+    ("S-1-5-18", "SY"),
+    ("S-1-5-19", "LS"),
+    ("S-1-5-20", "NS"),
+])
+def test_windows_verifies_aliased_user_sid(tmp_path, monkeypatch, numeric, alias):
+    import alethicinsight_cli
+
+    if os.name == "nt":
+        from alethicinsight_cli import _winacl
+    else:
+        _winacl = types.SimpleNamespace(sddl_sid=lambda _: alias)
+        monkeypatch.setattr(alethicinsight_cli, "_winacl", _winacl, raising=False)
+    monkeypatch.setattr(_winacl, "current_sid", lambda: numeric, raising=False)
+    monkeypatch.setattr(_winacl, "descriptor", lambda _: f"O:{alias}D:P(A;;FA;;;{alias})", raising=False)
+    credentials.windows_private_path(tmp_path)

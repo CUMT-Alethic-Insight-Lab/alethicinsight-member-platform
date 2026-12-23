@@ -54,8 +54,6 @@ def safe_path(path, directory=False):
 def _private_descriptor(actual, sid, directory):
     # Compare the full owner and protected DACL. AI is a control flag, not an
     # inherited access rule. An inherited ACE (ID) is never accepted.
-    if not sid or not sid.startswith("S-1-"):
-        return False
     return any(
         actual == f"O:{sid}D:{control}(A;{flags};FA;;;{sid})"
         for control in ("P", "PAI")
@@ -66,7 +64,7 @@ def _private_descriptor(actual, sid, directory):
 def windows_private_path(path, directory=False, secure=False):
     from . import _winacl
 
-    sid = _winacl.current_sid()
+    sid = _winacl.sddl_sid(_winacl.current_sid())
     actual = _winacl.descriptor(path)
     if _private_descriptor(actual, sid, directory):
         return
