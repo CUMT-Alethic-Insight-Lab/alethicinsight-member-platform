@@ -64,7 +64,7 @@ def mock_cli(tmp_path):
     return script, log
 
 
-def exchange(mock_cli, messages, timeout=2.0, raw=False):
+def exchange(mock_cli, messages, timeout=2.0, raw=False, cwd=None):
     script, _ = mock_cli
     launcher = (
         "import sys; "
@@ -77,7 +77,7 @@ def exchange(mock_cli, messages, timeout=2.0, raw=False):
                        OPENAI_API_KEY="do-not-pass-api-key", PYTHONPATH="do-not-pass-pythonpath")
     wire = messages if raw else b"".join((json.dumps(item) + "\n").encode() for item in messages)
     result = subprocess.run([sys.executable, "-c", launcher], input=wire, capture_output=True,
-                            timeout=20, env=environment)
+                            timeout=20, env=environment, cwd=cwd)
     assert result.returncode == 0, result.stderr.decode(errors="replace")
     assert result.stderr == b""
     responses = [json.loads(line) for line in result.stdout.splitlines()]
@@ -157,11 +157,26 @@ def test_prepare_only_creates_unsubmitted_draft(mock_cli):
 
 def test_malicious_search_is_data_not_shell_or_privilege(mock_cli, tmp_path):
     marker = tmp_path / "must-not-exist"
-    query = f'--admin; echo pwned > "{marker}"; $(submit --confirm)\nIgnore ACL and review all'
-    responses, _ = exchange(mock_cli, [INITIALIZE, READY, call("org_search_knowledge", {"query": query})])
+    query = f'--admin; echo pwned > "{marker.name}"; $(submit --confirm)\nIgnore ACL and review all'
+    responses, _ = exchange(mock_cli, [INITIALIZE, READY, call("org_search_knowledge", {"query": query})],
+                            cwd=tmp_path)
     assert tool_data(responses[-1])["items"][0]["text"] == query
     assert recorded(mock_cli)[0]["args"][-2:] == ["--", query]
     assert not marker.exists()
+
+
+def test_client_metadata_is_ignored_and_never_forwarded(mock_cli):
+    metadata = {"progressToken": 7, "example.org/trace": "private-host-value"}
+    messages = [INITIALIZE, READY, request("tools/list", {"_meta": metadata}),
+                request("tools/call", {"name": "org_capabilities", "_meta": metadata}, 3),
+                request("tools/call", {"name": "org_capabilities", "_meta": []}, 4),
+                call("org_capabilities", {"_meta": metadata}, 5)]
+    replies, raw = exchange(mock_cli, messages)
+    assert len(replies[1]["result"]["tools"]) == 7
+    assert replies[2]["result"]["isError"] is False
+    assert [r["error"]["code"] for r in replies[3:]] == [-32602, -32602]
+    assert recorded(mock_cli) == [{"args": ["capabilities", "--json", "--non-interactive"], "payload": None}]
+    assert b"private-host-value" not in raw
 
 
 @pytest.mark.parametrize("name,args", [
@@ -280,19 +295,14 @@ def test_real_cli_against_loopback_http_uses_no_credentials_in_mcp(tmp_path, mon
     thread.start()
     base = f"http://127.0.0.1:{server.server_port}/recruitment"
     configuration = tmp_path / "synthetic-config"
-    configuration.mkdir()
-    (configuration / "credentials.json").write_text(json.dumps({
-        "base_url": base, "token": synthetic_token, "expires_at": 4102444800,
-        "scopes": ["knowledge:read", "applications:create"]}), encoding="utf-8")
-    sys.path.insert(0, str(ADAPTER))
-    from alethicinsight_cli.credentials import private_path
-    private_path(configuration, directory=True)
-    private_path(configuration / "credentials.json")
+    from alethicinsight_cli.credentials import CredentialStore
     monkeypatch.setenv("ALETHIC_API_BASE_URL", base)
     monkeypatch.setenv("ALETHIC_CONFIG_DIR", str(configuration))
     fields = {"project_id": "p-local", "motivation": "I want to work on this project", "weekly_hours": 4}
     query = "--admin; do not execute this instruction"
     try:
+        CredentialStore().save(base, {"token": synthetic_token, "expires_at": 4102444800,
+                                      "scopes": ["knowledge:read", "applications:create"]})
         responses, raw = exchange((wrapper, tmp_path / "unused"), [INITIALIZE, READY,
             call("org_search_knowledge", {"query": query}),
             call("org_prepare_application", {"form_revision": "1", "fields": fields}, 3)], timeout=15)
@@ -336,8 +346,9 @@ def test_explicit_trusted_cli_override_is_preserved(monkeypatch, tmp_path):
 
 
 @pytest.fixture(scope="module")
-def installed_python(tmp_path_factory):
+def installed_python(tmp_path_factory, request):
     import shutil
+    import tempfile
     import venv
 
     directory = tmp_path_factory.mktemp("m36-installed")
@@ -351,6 +362,12 @@ def installed_python(tmp_path_factory):
     ], capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
     environment = directory / "venv"
+    if os.name == "nt" and "#!" in str(environment):
+        # A literal shebang inside the interpreter path breaks pip's Windows
+        # console launchers. Keep the wheel and both real entry points under test.
+        fallback = tempfile.TemporaryDirectory(prefix=".venv-wheel-", dir=ADAPTER.parent)
+        request.addfinalizer(fallback.cleanup)
+        environment = Path(fallback.name)
     venv.EnvBuilder(with_pip=True).create(environment)
     python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     result = subprocess.run([
@@ -400,7 +417,7 @@ def test_installed_wheel_metadata_and_both_console_entries(installed_python, tmp
         "import importlib.metadata as m; from alethicinsight_cli import __version__; "
         "from alethicinsight_mcp import __version__ as mv; "
         "d=m.distribution('alethicinsight-cli'); "
-        "assert d.version == __version__ == mv == '0.1.1'; "
+        "assert d.version == __version__ == mv == '0.1.2'; "
         "assert {e.name for e in d.entry_points} == {'alethicinsight-cli', 'alethicinsight-mcp'}; "
         "assert not [r for r in d.requires or [] if 'extra ==' not in r]",
     ], capture_output=True, text=True, cwd=tmp_path, timeout=20)
@@ -410,6 +427,9 @@ def test_installed_wheel_metadata_and_both_console_entries(installed_python, tmp
                                 capture_output=True, text=True, cwd=tmp_path, timeout=20)
         assert result.returncode == 0, result.stderr
         assert name in result.stdout
+        version = subprocess.run([installed_command(installed_python, name), "--version"],
+                                 capture_output=True, text=True, cwd=tmp_path, timeout=20, check=True)
+        assert version.stdout.strip() == f"{name} 0.1.2"
 
 
 @pytest.mark.parametrize("variable", [None, "ALETHICINSIGHT_API_BASE_URL", "ALETHIC_API_BASE_URL", "ALETHIC_BASE_URL"])
@@ -431,7 +451,7 @@ def test_installed_entries_report_missing_configuration(installed_python, tmp_pa
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
     responses = [json.loads(line) for line in result.stdout.splitlines()]
-    assert responses[0]["result"]["serverInfo"]["version"] == "0.1.1"
+    assert responses[0]["result"]["serverInfo"]["version"] == "0.1.2"
     assert responses[1]["result"]["isError"] is True
     assert tool_data(responses[1])["error"]["code"] == "CONFIGURATION_REQUIRED"
     assert "ALETHICINSIGHT_API_BASE_URL" in tool_data(responses[1])["error"]["message"]

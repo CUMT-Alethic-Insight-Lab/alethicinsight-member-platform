@@ -48,6 +48,8 @@ alethicinsight-mcp --help
 
 CLI/MCP 只读取、校验和准备草稿。本人必须在可信 `/org` 网页重新核对并最终提交；只有成员平台当前网页 admin 可审核，CLI grant 不继承 admin review。密码、网页 token、一次性 code、CLI token 和确认 token 不进入模型上下文。详见 [包 README](infra/interface/alethicinsight-cli/README.md)、[运行手册](docs/AGENT_INTERFACE_MVP.md)及 [org-access Skill](docs/agent-interface/skills/org-access/SKILL.md)。
 
+Windows 首次登录请将 `ALETHICINSIGHT_CONFIG_DIR` 指向专用的新路径，由 CLI 创建并验证目录。可用 `alethicinsight-cli --version` 与 `alethicinsight-mcp --version` 核对安装版本。[已安装包的 SDK 与浏览器测试](integration/README.md)使用合成账号和临时数据库，不依赖考试仓。
+
 ## 独立产品边界
 
 本仓 `server/` 独立于考试仓 [`recruitment-exam-platform`](https://github.com/CUMT-Alethic-Insight-Lab/recruitment-exam-platform)，`infra/` 只通过成员 REST 访问业务，不直接读库。两套产品分别拥有进程、配置、密钥、数据目录、数据库、账号、会话、授权、权限与生命周期。考试管理员不自动成为成员管理员；相同账号标识不表示共享身份。

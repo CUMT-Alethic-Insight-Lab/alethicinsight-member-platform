@@ -18,6 +18,8 @@ python -m pip wheel --no-deps ./infra/interface/alethicinsight-cli --wheel-dir /
 
 标准成员套件不得导入考试 app、加载考试 conftest，或要求 `EXAM_PLATFORM_SOURCE`。默认 CLI 源为本仓 `infra/interface/alethicinsight-cli/`。Node.js 用于已有页面 DOM 合约；缺依赖导致的跳过必须记录，不算真实浏览器验收。wheel 需要另在干净 venv 安装并运行两个正式入口及真实 HTTP，不以构建成功代替安装验证。
 
+独立安装包可按[SDK 与浏览器验收说明](../../../integration/README.md)运行 `integration/test_member_mcp_host.py`。测试通过本地 HTTP 验证 CLI、MCP 和浏览器，测试驱动模拟终端输入，不使用正式成员账号。
+
 ## 可选跨产品 HTTP 集成
 
 跨产品测试独立放在本仓 `integration/test_cross_product_http.py`，不放入 `server/tests/`。操作者必须显式选择独立考试 checkout 根目录；未设置或无效路径不能自动猜同仓/邻仓，也不能伪造通过。

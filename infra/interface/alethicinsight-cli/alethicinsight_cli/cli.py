@@ -8,6 +8,7 @@ import urllib.parse
 import uuid
 import webbrowser
 
+from . import __version__
 from .client import CliError, Client, normalize_base, safe_output
 from .credentials import CredentialStore
 
@@ -25,6 +26,7 @@ def parser():
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     common.add_argument("--non-interactive", action="store_true", default=argparse.SUPPRESS)
     root = Parser(prog="alethicinsight-cli", parents=[common])
+    root.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     groups = root.add_subparsers(dest="group", required=True)
 
     def add(parent, name):
@@ -91,13 +93,20 @@ def page_query(args):
     return {"limit": args.limit, "cursor": args.cursor}
 
 
+def revoke_current(client):
+    try:
+        result = client.request("DELETE", "/auth/cli/grants/self")
+        return isinstance(result, dict) and result.get("revoked") is True
+    except CliError:
+        return False
+
+
 def execute(args, client, store):
     if args.group == "auth" and args.action == "logout":
         revoked = False
         try:
             client.token = store.load(client.base)["token"]
-            result = client.request("DELETE", "/auth/cli/grants/self")
-            revoked = isinstance(result, dict) and result.get("revoked") is True
+            revoked = revoke_current(client)
         except CliError:
             pass
         finally:
@@ -111,6 +120,7 @@ def execute(args, client, store):
         browser_url = client.base + "/org?" + urllib.parse.urlencode({"cli_request": request_id, "scopes": ",".join(scopes)})
         if getattr(args, "non_interactive", False) or not sys.stdin.isatty():
             raise CliError("AUTH_REQUIRED", "Login requires an interactive terminal and trusted webpage authorization.", 3, authorization_url=browser_url)
+        store.check_writable()
         print("Authorize this CLI on the trusted website:\n" + browser_url, file=sys.stderr)
         try:
             if not webbrowser.open(browser_url):
@@ -123,7 +133,17 @@ def execute(args, client, store):
         value = client.request("POST", "/auth/cli/token", {"request_id": request_id, "code": code}, authenticated=False)
         if not isinstance(value, dict):
             raise CliError("API_UNAVAILABLE", "Token exchange returned an invalid response.", 5)
-        store.save(client.base, value)
+        try:
+            store.save(client.base, value)
+        except CliError as exc:
+            if exc.payload["error"]["code"] != "CREDENTIAL_STORAGE_FAILED":
+                raise
+            # Only use the newly exchanged grant. Never delete or revoke an older login here.
+            client.token = value["token"]
+            revoked = revoke_current(client)
+            message = ("Could not save credentials. The new grant was revoked." if revoked else
+                       "Could not save credentials. Check and revoke the new grant on the trusted /org webpage.")
+            raise CliError("CREDENTIAL_STORAGE_FAILED", message, 5, server_revoked=revoked) from None
         client.token = value["token"]
         return {"authenticated": True, "expires_at": value["expires_at"], "scopes": value["scopes"]}
     credentials = store.load(client.base)

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2 · CLI / MCP 内测候选
+
+- Windows 创建私有目录与凭据暂存文件时直接指定受保护的访问规则，在写入前和替换后核对所有者及权限。运行时无需 PowerShell 或额外 Python 包。
+- 交互登录先试写空文件。授权后若本地存储失败，尝试撤销新授权并报告服务端是否确认。CLI 与 MCP 均支持 `--version`。
+- 本地 MCP 接受请求附带的对象型 `_meta`，不传给 CLI。保留业务参数白名单和仅能准备草稿的限制。
+- 新增[已安装包的 SDK 与浏览器验收](integration/README.md)，覆盖临时账号、CLI 兑换、七个工具、网页提交与审批、退出和撤销。新增 Windows/Linux 自动回归配置。
+
 ## Unreleased — 独立成员仓整理
 
 - 新成员仓名为 `alethicinsight-member-platform`。原库 `alethicinsight-platform` 的 PR #6 已合并；来源基线为 `9dc7229`，成员子树分离提交为 `da82783`。分离根目录即原成员子树，当前布局为 `server/`、`infra/`、`docs/`。

@@ -172,6 +172,43 @@ def test_login_uses_web_then_public_code_exchange_and_private_store(api, monkeyp
         assert stat.S_IMODE(api["store"].directory.stat().st_mode) == 0o700
 
 
+def test_login_checks_storage_before_browser_or_exchange(api, monkeypatch):
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli.webbrowser, "open", lambda _: pytest.fail("must not authorize"))
+    monkeypatch.setattr(cli.getpass, "getpass", lambda *a, **k: pytest.fail("must not prompt"))
+    old = api["store"].path.read_bytes()
+    (api["store"].directory / "unrelated").touch()
+    code, result, _ = invoke("auth", "login")
+    assert code == 5 and result["error"]["code"] == "CREDENTIAL_STORAGE_FAILED"
+    assert api["requests"] == []
+    assert api["store"].path.read_bytes() == old
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_login_storage_failure_revokes_only_new_grant(api, monkeypatch, confirmed):
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli.webbrowser, "open", lambda _: True)
+    monkeypatch.setattr(cli.getpass, "getpass", lambda *a, **kw: CODE)
+    new_token = "new-test-grant"
+    api["routes"][("POST", "/recruitment/api/v1/auth/cli/token")] = (
+        200, {"token": new_token, "expires_at": time.time() + 300, "scopes": ["projects:read"]})
+    api["routes"][("DELETE", "/recruitment/api/v1/auth/cli/grants/self")] = (
+        (200, {"revoked": True}) if confirmed else (503, {"message": new_token}))
+
+    def fail_write(*args):
+        raise CliError("CREDENTIAL_STORAGE_FAILED", new_token, 5)
+
+    monkeypatch.setattr(CredentialStore, "_write", fail_write)
+    code, result, stderr = invoke("auth", "login")
+    assert code == 5 and result["error"]["code"] == "CREDENTIAL_STORAGE_FAILED"
+    assert result["error"]["server_revoked"] is confirmed
+    assert new_token not in json.dumps(result) + stderr
+    assert [r["auth"] for r in api["requests"]] == [None, "Bearer " + new_token]
+    assert api["requests"][1]["method"] == "DELETE"
+    assert api["store"].load(api["base"])["token"] == TOKEN
+    assert list(api["store"].directory.iterdir()) == [api["store"].path]
+
+
 def test_noninteractive_login_does_not_open_browser_or_prompt(api, monkeypatch):
     monkeypatch.setattr(cli.webbrowser, "open", lambda _: pytest.fail("browser must not open"))
     monkeypatch.setattr(cli.getpass, "getpass", lambda *args, **kwargs: pytest.fail("must not prompt"))
@@ -306,64 +343,36 @@ def test_credential_acl_failure_never_persists_new_token(api, monkeypatch):
     assert not api["store"].path.exists()
 
 
-def test_windows_private_acl_uses_current_user_without_logging_token(monkeypatch, tmp_path):
-    import types
-    import alethicinsight_cli.credentials as credentials
+@pytest.mark.parametrize("directory", [False, True])
+@pytest.mark.parametrize("control", ["P", "PAI"])
+def test_windows_accepts_private_descriptor(directory, control):
+    from alethicinsight_cli.credentials import _private_descriptor
 
-    commands = []
-
-    def run(command, **kwargs):
-        commands.append(command)
-        assert kwargs == {"check": True, "capture_output": True, "text": True}
-        return types.SimpleNamespace(stdout=json.dumps({
-            "owner": "S-1-5-21-123", "current_user": "S-1-5-21-123", "protected": True,
-            "rules": [{"sid": "S-1-5-21-123", "inherited": False, "type": "Allow", "rights": "FullControl"}],
-        }))
-
-    monkeypatch.setattr(credentials, "os", types.SimpleNamespace(name="nt"))
-    monkeypatch.setattr(credentials.subprocess, "run", run)
-    credentials.private_path(tmp_path / "credentials.json")
-    assert len(commands) == 1
-    assert commands[0][:4] == ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
-    script = commands[0][4]
-    assert "SetAccessRuleProtection($true,$false)" in script
-    assert "GetAccessRules" in script and "ConvertTo-Json" in script
-    assert "GetOwner" in script and "RemoveAccessRuleSpecific" in script
+    sid = "S-1-5-21-123"
+    flags = "OICI" if directory else ""
+    assert _private_descriptor(f"O:{sid}D:{control}(A;{flags};FA;;;{sid})", sid, directory)
 
 
-@pytest.mark.parametrize("secure", [False, True])
-@pytest.mark.parametrize("invalid", ["owner", "unprotected", "extra", "empty", "inherited", "foreign", "deny", "read", "malformed"])
-def test_windows_rejects_unsafe_final_acl(monkeypatch, tmp_path, secure, invalid):
-    import types
-    import alethicinsight_cli.credentials as credentials
+@pytest.mark.parametrize("directory", [False, True])
+@pytest.mark.parametrize("descriptor", [
+    "O:S-1-5-21-456D:P(A;;FA;;;{sid})",  # foreign owner
+    "O:{sid}D:(A;;FA;;;{sid})",  # inheritance enabled
+    "O:{sid}D:P(A;;FA;;;{sid})(A;;FR;;;WD)",  # extra reader
+    "O:{sid}D:P(A;;FA;;;{sid})(A;;FA;;;SY)",
+    "O:{sid}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)",
+    "O:{sid}D:P",
+    "O:{sid}D:P(A;ID;FA;;;{sid})",
+    "O:{sid}D:P(A;;FA;;;WD)",
+    "O:{sid}D:P(D;;FA;;;{sid})",
+    "O:{sid}D:P(A;;FR;;;{sid})",
+    "O:{sid}D:P(A;IO;FA;;;{sid})",
+    "invalid",
+])
+def test_windows_rejects_unsafe_final_acl(directory, descriptor):
+    from alethicinsight_cli.credentials import _private_descriptor
 
-    actual = {
-        "owner": "S-1-5-21-123", "current_user": "S-1-5-21-123", "protected": True,
-        "rules": [{"sid": "S-1-5-21-123", "inherited": False, "type": "Allow", "rights": "FullControl"}],
-    }
-    if invalid == "owner":
-        actual["owner"] = "S-1-5-21-456"
-    elif invalid == "unprotected":
-        actual["protected"] = False
-    elif invalid == "extra":
-        actual["rules"].append({"sid": "S-1-1-0", "inherited": False, "type": "Allow", "rights": "Read"})
-    elif invalid == "empty":
-        actual["rules"] = []
-    elif invalid == "malformed":
-        actual = {}
-    else:
-        field, value = {"inherited": ("inherited", True), "foreign": ("sid", "S-1-1-0"),
-                        "deny": ("type", "Deny"), "read": ("rights", "Read")}[invalid]
-        actual["rules"][0][field] = value
-
-    def run(command, **kwargs):
-        assert ("SetAccessRuleProtection" in command[4]) is secure
-        return types.SimpleNamespace(stdout=json.dumps(actual))
-
-    monkeypatch.setattr(credentials, "os", types.SimpleNamespace(name="nt"))
-    monkeypatch.setattr(credentials.subprocess, "run", run)
-    with pytest.raises(OSError, match="Unsafe final credential ACL"):
-        credentials.windows_private_path(tmp_path / "credentials.json", secure=secure)
+    sid = "S-1-5-21-123"
+    assert not _private_descriptor(descriptor.format(sid=sid), sid, directory)
 
 
 def test_posix_permissions_are_private(monkeypatch):
@@ -434,12 +443,10 @@ def test_legacy_fallback_base_binding_explicit_override_and_logout_barrier(tmp_p
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     store = CredentialStore()
-    store.legacy_path.parent.mkdir()
     base = "https://example.com/recruitment"
-    store.legacy_path.write_text(json.dumps({"base_url": base, "token": TOKEN, "expires_at": time.time() + 300, "scopes": []}))
-    from alethicinsight_cli.credentials import private_path
-    private_path(store.legacy_path.parent, directory=True)
-    private_path(store.legacy_path)
+    with monkeypatch.context() as legacy:
+        legacy.setenv("ALETHICINSIGHT_CONFIG_DIR", str(store.legacy_path.parent))
+        CredentialStore().save(base, {"token": TOKEN, "expires_at": time.time() + 300, "scopes": []})
     assert store.load(base)["token"] == TOKEN
     with pytest.raises(CliError):
         store.load("https://other.example")
@@ -465,9 +472,9 @@ def test_browser_false_warns_without_leaking_authorization_code(api, monkeypatch
     assert api["requests"] == []
 
 
-def test_hardlinked_credentials_fail_closed(api):
+def test_hardlinked_credentials_fail_closed(api, hardlink):
     alias = api["tmp"] / "alias.json"
-    os.link(api["store"].path, alias)
+    hardlink(api["store"].path, alias)
     with pytest.raises(CliError):
         api["store"].load(api["base"])
     with pytest.raises(CliError):
@@ -478,14 +485,14 @@ def test_hardlinked_credentials_fail_closed(api):
 def test_final_acl_failure_removes_written_credentials(api, monkeypatch):
     import alethicinsight_cli.credentials as credentials
 
-    original = credentials.private_path
+    original = credentials.verify_private_path
 
     def private(path, directory=False):
         if path == api["store"].path:
             raise OSError("final ACL failed")
         return original(path, directory)
 
-    monkeypatch.setattr(credentials, "private_path", private)
+    monkeypatch.setattr(credentials, "verify_private_path", private)
     with pytest.raises(CliError):
         api["store"].save(api["base"], {"token": TOKEN, "expires_at": time.time() + 300, "scopes": []})
     assert not api["store"].path.exists()
@@ -496,7 +503,13 @@ def test_linked_directory_fails_closed_for_load_save_and_logout(tmp_path, monkey
     target.mkdir()
     link = tmp_path / "link"
     if os.name == "nt":
-        subprocess.run(["cmd.exe", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+        import _winapi
+        try:
+            _winapi.CreateJunction(str(target), str(link))
+        except PermissionError as exc:
+            if exc.winerror not in (5, 1314):
+                raise
+            pytest.skip(f"Windows denied creating a real junction (WinError {exc.winerror})")
     else:
         link.symlink_to(target, target_is_directory=True)
     monkeypatch.setenv("ALETHICINSIGHT_CONFIG_DIR", str(link))

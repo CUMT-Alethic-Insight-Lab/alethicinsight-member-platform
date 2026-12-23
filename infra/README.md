@@ -17,10 +17,10 @@ alethicinsight-mcp --help
 
 ## 隔离凭据与登录
 
-在登录前新建仓库外私有目录，不读取或复制历史凭据：
+在登录前在仓库外新建私有父目录，让 CLI 创建专用子目录，不读取或复制历史凭据：
 
 ```sh
-export ALETHICINSIGHT_CONFIG_DIR="$(python -c 'from pathlib import Path; import tempfile; root = Path.cwd().resolve(); base = Path(tempfile.gettempdir()).resolve(); assert base != root and root not in base.parents; print(tempfile.mkdtemp(prefix="alethicinsight-member-", dir=base))')"
+export ALETHICINSIGHT_CONFIG_DIR="$(python -c 'from pathlib import Path; import tempfile; root = Path.cwd().resolve(); base = Path(tempfile.gettempdir()).resolve(); assert base != root and root not in base.parents; print(Path(tempfile.mkdtemp(prefix="alethicinsight-member-", dir=base)) / "cli")')"
 test -n "$ALETHICINSIGHT_CONFIG_DIR" || exit 1
 alethicinsight-cli auth login
 alethicinsight-cli auth status --json

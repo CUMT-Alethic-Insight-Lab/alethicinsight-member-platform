@@ -240,6 +240,11 @@ class StdioServer:
             return None
         if not isinstance(params, dict):
             return rpc_error(request_id, -32602, "Invalid params")
+        # Protocol metadata belongs to the host, never to CLI arguments.
+        if "_meta" in params:
+            if not isinstance(params["_meta"], dict):
+                return rpc_error(request_id, -32602, "Invalid metadata")
+            params = {k: v for k, v in params.items() if k != "_meta"}
         if method == "initialize":
             if self.initialized:
                 return rpc_error(request_id, -32600, "Already initialized")

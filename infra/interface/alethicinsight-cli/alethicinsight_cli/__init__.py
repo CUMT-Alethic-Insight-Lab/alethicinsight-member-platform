@@ -1,3 +1,3 @@
 """Standard-library client for the Alethic Insight organization API."""
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"

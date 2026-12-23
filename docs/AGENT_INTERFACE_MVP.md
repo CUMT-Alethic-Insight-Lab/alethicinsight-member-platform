@@ -52,8 +52,8 @@ Python 3.10+，在成员虚拟环境从仓库根安装同一发行包，提供�
 
 ```sh
 python -m pip install ./infra/interface/alethicinsight-cli
-# 每次演练新建仓库外隔离目录，不读取或复制任何历史凭据
-export ALETHICINSIGHT_CONFIG_DIR="$(python -c 'from pathlib import Path; import tempfile; root = Path.cwd().resolve(); base = Path(tempfile.gettempdir()).resolve(); assert base != root and root not in base.parents; print(tempfile.mkdtemp(prefix="alethicinsight-member-", dir=base))')"
+# 每次演练新建仓库外隔离父目录，保留 cli 子目录供首次登录创建，不读取或复制任何历史凭据
+export ALETHICINSIGHT_CONFIG_DIR="$(python -c 'from pathlib import Path; import tempfile; root = Path.cwd().resolve(); base = Path(tempfile.gettempdir()).resolve(); assert base != root and root not in base.parents; print(Path(tempfile.mkdtemp(prefix="alethicinsight-member-", dir=base)) / "cli")')"
 test -n "$ALETHICINSIGHT_CONFIG_DIR" || exit 1
 export ALETHICINSIGHT_API_BASE_URL=http://localhost:8902
 alethicinsight-cli --help
