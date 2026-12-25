@@ -18,7 +18,7 @@
 
 PR #6 完成的是同仓的成员/考试运行边界整理；随后将成员子树分离为本独立仓。原“第一阶段同仓、独立仓映射待定”的文案不再是当前操作依据。`server/` 在本仓明确指成员服务，不能误读为考试服务。
 
-考试仓名称恢复不等于源码清理完成：考试仓根 `server/` 仅提供考试运行能力，但其 `main` 仍有 `member-platform/` 副本，待 [PR #7](https://github.com/CUMT-Alethic-Insight-Lab/recruitment-exam-platform/pull/7) 移除。本次只对齐成员文档中的当前仓名与 checkout 示例，不宣称该 PR 已合并或源码已去重；既有本地 checkout、历史证据与保全路径不因远端更名而自动改名。
+考试仓 [PR #7](https://github.com/CUMT-Alethic-Insight-Lab/recruitment-exam-platform/pull/7) 已合并，`main` 根目录的 `member-platform/` 副本已移除。源码已分离，生产流量和数据是否切换仍需单独核实。既有本地 checkout、历史证据与保全路径不因远端更名而自动改名。
 
 保留的成员契约为独立账号/DB/会话/CLI grant、逐请求角色/scope/ACL、内容绑定网页确认和幂等提交、网页 admin 审核。CLI/MCP 仍为内部 infra 一个包/版本，正式入口和 `/api/v1` API 名不改。
 

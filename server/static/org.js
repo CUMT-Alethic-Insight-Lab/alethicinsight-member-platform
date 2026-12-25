@@ -228,7 +228,9 @@
     $('draft-preview').textContent = JSON.stringify(saved.preview, null, 2);
     validated = true;
     $('confirm-check').disabled = false;
-    status('draft-status', '草稿 ' + saved.id + ' 已保存并校验，尚未正式提交。');
+    status('draft-status', saved.status === 'needs_information'
+      ? '补充信息已保存并校验，请核对预览并确认重提。'
+      : '草稿 ' + saved.id + ' 已保存并校验，尚未正式提交。');
     await loadApplications(true);
   });
   $('confirm-check').addEventListener('change', syncSubmit);
@@ -289,8 +291,24 @@
       if (!details) { details = text('pre', ''); card.appendChild(details); }
       details.textContent = JSON.stringify({ preview: result.preview, reviews: result.reviews || [] }, null, 2);
     });
-    if (!review && ['draft', 'needs_information'].includes(item.status)) action(card, '载入草稿继续填写', () => loadDraft(item.id));
-    if (review) {
+    if (!review && ['draft', 'needs_information'].includes(item.status)) {
+      action(card, item.status === 'draft' ? '载入草稿继续填写' : '补充信息并重提', () => loadDraft(item.id));
+    }
+    if (!review && ['submitted', 'in_review', 'needs_information'].includes(item.status)) {
+      action(card, '撤回申请', async () => {
+        if (!window.confirm('确定撤回申请 ' + item.id + '？撤回后无法重提此申请。')) return;
+        await api('/applications/' + encodeURIComponent(item.id) + '/withdraw', { method: 'POST' });
+        if (draft && draft.id === item.id) {
+          invalidateDraft();
+          draft = null;
+          $('draft-preview').textContent = '已撤回。';
+          status('draft-status', '此申请已撤回。再次保存将创建新草稿。');
+        }
+        await loadApplications(true);
+        if (identity.role === 'admin') await loadReviews(true);
+      });
+    }
+    if (review && ['submitted', 'in_review'].includes(item.status)) {
       const reason = document.createElement('textarea');
       const reasonLabel = text('label', '审批说明');
       reason.id = 'review-' + item.id;
@@ -302,7 +320,9 @@
       const consentLabel = text('label', '', 'check');
       consentLabel.append(consent, text('span', '我已核对申请内容及审批说明，确认执行所选审批决定。'));
       card.appendChild(consentLabel);
-      [['approved', '批准'], ['rejected', '拒绝'], ['needs_information', '要求补充信息']].forEach(([decision, label]) => action(card, label, async () => {
+      const decisions = [['approved', '批准'], ['rejected', '拒绝'], ['needs_information', '要求补充信息']];
+      if (item.status === 'submitted') decisions.unshift(['in_review', '开始审批']);
+      decisions.forEach(([decision, label]) => action(card, label, async () => {
         if (!consent.checked || !reason.value.trim()) throw new Error('审批前请填写说明并明确勾选确认。');
         await api('/applications/' + encodeURIComponent(item.id) + '/review', { method: 'POST', body: { decision: decision, reason: reason.value.trim() } });
         status('admin-status', '审批决定已保存。');
@@ -316,6 +336,16 @@
     return page('reviews', '/applications?assigned=true', 'review-list', 'reviews-more',
       (item, parent) => renderApplication(item, parent, true), reset);
   }
+  wireForm('project-create', 'create-status', async () => {
+    if (!identity || identity.role !== 'admin') throw new Error('需要当前网页管理员身份。');
+    const project = await api('/projects', { method: 'POST', body: {
+      slug: $('project-slug').value, title: $('project-title').value.trim(),
+      description: $('project-description').value.trim(), recruiting: $('project-recruiting').checked
+    } });
+    $('project-create').reset();
+    status('create-status', '已创建项目：' + project.title);
+    await run('admin-status', () => loadProjects(true));
+  });
   function updateConfig() {
     const item = projects.find((project) => project.id === $('config-project').value);
     $('config-recruiting').checked = Boolean(item && item.recruiting);
