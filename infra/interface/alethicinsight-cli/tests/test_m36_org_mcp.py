@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 
@@ -8,6 +9,7 @@ import pytest
 
 
 ADAPTER = Path(__file__).resolve().parents[1]
+SOURCE_VERSION = runpy.run_path(str(ADAPTER / "alethicinsight_cli/__init__.py"))["__version__"]
 INITIALIZE = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
     "protocolVersion": "2025-06-18", "capabilities": {},
     "clientInfo": {"name": "m36-test", "version": "1"}}}
@@ -361,6 +363,7 @@ def installed_python(tmp_path_factory, request):
         "--no-build-isolation", "--wheel-dir", str(wheels), str(source),
     ], capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
+    wheel, = wheels.glob("alethicinsight_cli-*.whl")
     environment = directory / "venv"
     if os.name == "nt" and "#!" in str(environment):
         # A literal shebang inside the interpreter path breaks pip's Windows
@@ -372,7 +375,7 @@ def installed_python(tmp_path_factory, request):
     python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     result = subprocess.run([
         str(python), "-m", "pip", "install", "--no-index", "--no-deps",
-        str(next(wheels.glob("*.whl"))),
+        str(wheel),
     ], capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
     return python
@@ -417,7 +420,7 @@ def test_installed_wheel_metadata_and_both_console_entries(installed_python, tmp
         "import importlib.metadata as m; from alethicinsight_cli import __version__; "
         "from alethicinsight_mcp import __version__ as mv; "
         "d=m.distribution('alethicinsight-cli'); "
-        "assert d.version == __version__ == mv == '0.1.2'; "
+        f"assert d.version == __version__ == mv == {SOURCE_VERSION!r}; "
         "assert {e.name for e in d.entry_points} == {'alethicinsight-cli', 'alethicinsight-mcp'}; "
         "assert not [r for r in d.requires or [] if 'extra ==' not in r]",
     ], capture_output=True, text=True, cwd=tmp_path, timeout=20)
@@ -429,7 +432,7 @@ def test_installed_wheel_metadata_and_both_console_entries(installed_python, tmp
         assert name in result.stdout
         version = subprocess.run([installed_command(installed_python, name), "--version"],
                                  capture_output=True, text=True, cwd=tmp_path, timeout=20, check=True)
-        assert version.stdout.strip() == f"{name} 0.1.2"
+        assert version.stdout.strip() == f"{name} {SOURCE_VERSION}"
 
 
 @pytest.mark.parametrize("variable", [None, "ALETHICINSIGHT_API_BASE_URL", "ALETHIC_API_BASE_URL", "ALETHIC_BASE_URL"])
@@ -451,7 +454,7 @@ def test_installed_entries_report_missing_configuration(installed_python, tmp_pa
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
     responses = [json.loads(line) for line in result.stdout.splitlines()]
-    assert responses[0]["result"]["serverInfo"]["version"] == "0.1.2"
+    assert responses[0]["result"]["serverInfo"]["version"] == SOURCE_VERSION
     assert responses[1]["result"]["isError"] is True
     assert tool_data(responses[1])["error"]["code"] == "CONFIGURATION_REQUIRED"
     assert "ALETHICINSIGHT_API_BASE_URL" in tool_data(responses[1])["error"]["message"]

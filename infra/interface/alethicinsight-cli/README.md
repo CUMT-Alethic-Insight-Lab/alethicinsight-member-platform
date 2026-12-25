@@ -113,4 +113,4 @@ python -m pip wheel --no-deps . --wheel-dir dist
 
 `tests` 包含 CLI loopback HTTP、凭据权限与链接防护、MCP 协议/注入/脱敏/超时，以及构建 wheel 后在干净 venv 中的当前解释器和影子模块防护测试。仅使用 loopback 和合成凭据，不读真实凭据，不依赖考试 app。`test` extra 仅安装测试和本地 wheel 构建工具，不引入服务端运行依赖。
 
-构建后可在另一干净 venv 安装 `dist/alethicinsight_cli-0.1.2-py3-none-any.whl`，运行 `alethicinsight-cli --help`、`alethicinsight-mcp --help`；测试同时验证安装后的真实 CLI → HTTP 与 MCP → CLI → HTTP 链路。生产部署、真实授权、实际浏览器最终确认和所有系统版本的 ACL 行为仍需单独验收。
+按[集成验收说明](../../../integration/README.md)在独立目录构建并安装唯一的当前版本 wheel，运行 `alethicinsight-cli --help`、`alethicinsight-mcp --help`；测试同时验证安装后的真实 CLI → HTTP 与 MCP → CLI → HTTP 链路。生产部署、真实授权、实际浏览器最终确认和所有系统版本的 ACL 行为仍需单独验收。

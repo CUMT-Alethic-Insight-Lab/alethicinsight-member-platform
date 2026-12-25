@@ -29,7 +29,8 @@ bootstrap 交互读取两次不少于 12 字符的唯一临时管理员密码，
 - 打开 `http://localhost:8902/login`，以显式创建的 `local-owner` 登录，先修改临时密码，再进入 `/org`。
 - 管理员可在 `/login` 管理成员；在 `/org` 管理项目和处理已提交的申请。普通成员可查询知识、项目和本人申请。
 - REST 根为 `http://localhost:8902/api/v1`；运行时契约为 `http://localhost:8902/openapi.json`。
-- 新库的项目和知识目录可以为空；由获授权管理员创建合成项目，知识来源按手册审核，不预置真实成员或虚构库存。
+- 新库的项目和知识目录可以为空；管理员在 `/org` 的「管理员工作台 → 新建项目」填写名称和唯一标识，按需勾选「创建后立即开放申请」。也可稍后在「项目招募配置」开放。知识来源按手册审核。
+- 收到补件要求后，申请人在「申请状态」刷新，查看审批记录，选择「补充信息并重提」，保存后重新核对、勾选并提交。期间审批人只读。申请人可在待审批、审批中或待补件时撤回，撤回后该申请不能重提。
 
 重启时恢复**同一成员密钥、DATA_DIR 和 DB_PATH**，只运行 uvicorn，不重新生成密钥或 bootstrap。更换密钥会使已有密码验证失败。成员服务只读取 `MEMBER_PLATFORM_*` 配置，密钥至少 32 字符且独立于考试；不打印、提交或向 Agent 粘贴秘密。完整配置及 PowerShell 示例见 [server/README.md](server/README.md)。
 
@@ -54,7 +55,7 @@ Windows 首次登录请将 `ALETHICINSIGHT_CONFIG_DIR` 指向专用的新路径�
 
 本仓 `server/` 独立于考试仓 [`recruitment-exam-platform`](https://github.com/CUMT-Alethic-Insight-Lab/recruitment-exam-platform)，`infra/` 只通过成员 REST 访问业务，不直接读库。两套产品分别拥有进程、配置、密钥、数据目录、数据库、账号、会话、授权、权限与生命周期。考试管理员不自动成为成员管理员；相同账号标识不表示共享身份。
 
-考试录取后可以通过**经负责人确认的明确录取结果交接**进入成员维护流程，但不共用 DB、不自动导入考生档案、不继承考试 token。当前不提供自动跨产品同步接口。考试仓名已按授权恢复；本次仅更新成员文档，不再执行重命名。考试仓 `main` 中的成员副本仍待 [PR #7](https://github.com/CUMT-Alethic-Insight-Lab/recruitment-exam-platform/pull/7) 移除，不能视为已完成源码去重。详见 [产品与仓库职责](docs/REPOSITORY_BOUNDARIES.md)。
+考试录取后可以通过**经负责人确认的明确录取结果交接**进入成员维护流程，但不共用 DB、不自动导入考生档案、不继承考试 token。当前不提供自动跨产品同步接口。考试仓 [PR #7](https://github.com/CUMT-Alethic-Insight-Lab/recruitment-exam-platform/pull/7) 已合并，`main` 根目录的 `member-platform/` 副本已移除。源码已分离，生产流量和数据是否切换仍需单独核实。详见 [产品与仓库职责](docs/REPOSITORY_BOUNDARIES.md)。
 
 ## 开发验证
 

@@ -10,9 +10,9 @@
 
 ## 考试产品：recruitment-exam-platform
 
-考试仓已按授权恢复为 [`recruitment-exam-platform`](https://github.com/CUMT-Alethic-Insight-Lab/recruitment-exam-platform)，旧 GitHub URL 保留重定向；本次只对齐成员文档，不再执行重命名。招新报名、机试、评审、交卷、考生资料、考试生命周期和 exam-kit 协议属于考试产品，不属于成员服务。本仓不启动考试维护任务，不复用考试部署脚本、edge 暂存转发或 `/recruitment` 路由。
+考试仓已按授权恢复为 [`recruitment-exam-platform`](https://github.com/CUMT-Alethic-Insight-Lab/recruitment-exam-platform)，旧 GitHub URL 保留重定向。招新报名、机试、评审、交卷、考生资料、考试生命周期和 exam-kit 协议属于考试产品，不属于成员服务。本仓不启动考试维护任务，不复用考试部署脚本、edge 暂存转发或 `/recruitment` 路由。
 
-考试仓根 `server/` 仅提供考试运行能力；其 `main` 仍保留待 [PR #7](https://github.com/CUMT-Alethic-Insight-Lab/recruitment-exam-platform/pull/7) 移除的 `member-platform/` 副本。运行边界独立不等于源码已去重，仓名恢复也不代表 PR 已合并。
+考试仓 [PR #7](https://github.com/CUMT-Alethic-Insight-Lab/recruitment-exam-platform/pull/7) 已合并，`main` 根目录的 `member-platform/` 副本已移除。源码已分离，生产流量和数据是否切换仍需单独核实。
 
 两套产品独立安装/启动，分别配置环境、密钥、DB、数据目录、账号、会话、CLI grant、权限、备份和生命周期。相同账号标识不等于同一身份，考试 admin 不继承成员 admin；不共享 DB、不复制旧 token、不从考试库读取成员资格。
 

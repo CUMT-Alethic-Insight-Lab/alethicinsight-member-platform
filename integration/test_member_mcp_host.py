@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import runpy
 import secrets
 import subprocess
 import sys
@@ -27,6 +28,13 @@ def installed_bin():
     tools = {name: Path(selected) / (name + suffix)
              for name in ("python", "alethicinsight-cli", "alethicinsight-mcp")}
     assert all(path.is_file() for path in tools.values())
+    source = Path(__file__).resolve().parents[1] / "infra/interface/alethicinsight-cli/alethicinsight_cli"
+    version = runpy.run_path(str(source / "__init__.py"))["__version__"]
+    installed = subprocess.check_output([tools["python"], "-I", "-c",
+        "from importlib.metadata import version; print(version('alethicinsight-cli'))"], text=True)
+    assert installed.strip() == version
+    for name in ("alethicinsight-cli", "alethicinsight-mcp"):
+        assert subprocess.check_output([tools[name], "--version"], text=True).strip() == f"{name} {version}"
     return tools
 
 
@@ -57,9 +65,6 @@ with (patch.object(cli.uuid, "uuid4", return_value=uuid.UUID(sys.argv[1])),
 @pytest.fixture
 def client(live_org, installed_bin):
     base, tokens, work = live_org
-    status, project, _ = call(base, "POST", "/api/v1/projects", tokens["admin"],
-                              {"slug": "sdk", "title": "本地合成项目", "recruiting": True})
-    assert status == 201
     config = {"ALETHICINSIGHT_API_BASE_URL": base,
               "ALETHICINSIGHT_CONFIG_DIR": str(work / "成员 CLI"), "PYTHONUTF8": "1"}
     env = {k: v for k, v in os.environ.items() if k.upper() in {
@@ -73,7 +78,7 @@ def client(live_org, installed_bin):
         assert result.returncode == 0
         return json.loads(result.stdout)
 
-    return cli, config, env, project
+    return cli, config, env
 
 
 def test_installed_member_mcp(live_org, installed_bin, client):
@@ -81,7 +86,10 @@ def test_installed_member_mcp(live_org, installed_bin, client):
     from mcp.client.stdio import stdio_client
 
     base, tokens, work = live_org
-    cli, config, env, project = client
+    status, project, _ = call(base, "POST", "/api/v1/projects", tokens["admin"],
+                              {"slug": "sdk", "title": "本地合成项目", "recruiting": True})
+    assert status == 201
+    cli, config, env = client
     request_id = secrets.token_hex(16)
     status, approval, _ = call(base, "POST", "/api/v1/auth/cli/authorization-requests",
                                tokens["member"], {"request_id": request_id, "scopes": SCOPES})
@@ -93,6 +101,8 @@ def test_installed_member_mcp(live_org, installed_bin, client):
         async with stdio_client(server) as (reader, writer), ClientSession(reader, writer) as session:
             info = await session.initialize()
             assert info.serverInfo.name == "alethicinsight-mcp"
+            assert info.serverInfo.version == subprocess.check_output(
+                [installed_bin["alethicinsight-mcp"], "--version"], text=True).split()[-1]
             listed = await session.list_tools()
             assert {t.name for t in listed.tools} == {
                 "org_capabilities", "org_search_knowledge", "org_list_projects", "org_get_project",
@@ -127,12 +137,13 @@ def test_installed_member_mcp(live_org, installed_bin, client):
     assert status == 200 and len(grants["items"]) == 1 and grants["items"][0]["revoked_at"]
 
 
-def test_installed_member_browser(live_org, installed_bin, client):
+@pytest.mark.parametrize("outcome", ["approved", "withdrawn"])
+def test_installed_member_browser(live_org, installed_bin, client, outcome):
     """Drive two isolated browser contexts against disposable accounts, never a real profile."""
     from playwright.sync_api import expect, sync_playwright
 
     base, tokens, work = live_org
-    cli, _, env, project = client
+    cli, _, env = client
 
     def signed_in_page(browser, role):
         account = f"test-{role}"
@@ -157,6 +168,15 @@ def test_installed_member_browser(live_org, installed_bin, client):
         channel = os.environ.get("MEMBER_PLATFORM_TEST_BROWSER") or None
         browser = pw.chromium.launch(channel=channel, headless=True)
         try:
+            admin = signed_in_page(browser, "admin")
+            admin.goto(base + "/org")
+            expect(admin.locator("#project-list")).to_contain_text("暂无记录")
+            admin.fill("#project-title", "网页创建项目")
+            admin.fill("#project-slug", "from-web")
+            admin.check("#project-recruiting")
+            admin.click("#project-create button")
+            expect(admin.locator("#project-list")).to_contain_text("网页创建项目")
+            project_id = admin.locator("#config-project option").filter(has_text="网页创建项目").get_attribute("value")
             member = signed_in_page(browser, "member")
             request_id = secrets.token_hex(16)
             query = urlencode({"cli_request": request_id, "scopes": ",".join(SCOPES)})
@@ -169,8 +189,9 @@ def test_installed_member_browser(live_org, installed_bin, client):
             exchange(installed_bin["python"], env, work, request_id, member.inner_text("#cli-code"))
             member.click("#clear-code")
             assert cli("auth", "status")["identity"]["role"] == "member"
+            expect(member.locator("#project-create")).to_be_hidden()
             form = {"kind": "project-join", "form_revision": cli("forms", "schema")["revision"],
-                    "fields": {"project_id": project["id"], "motivation": "在浏览器内核对并确认提交草稿", "weekly_hours": 3}}
+                    "fields": {"project_id": project_id, "motivation": "在浏览器内核对并确认提交草稿", "weekly_hours": 3}}
             path = work / "case.json"
             path.write_text(json.dumps(form, ensure_ascii=False), encoding="utf-8")
             assert cli("applications", "submit", "--file", str(path), "--dry-run")["valid"]
@@ -188,16 +209,54 @@ def test_installed_member_browser(live_org, installed_bin, client):
             member.click("#submit-application")
             expect(member.locator("#draft-status")).to_contain_text("已正式提交")
             assert cli("applications", "get", draft)["status"] == "submitted"
-            admin = signed_in_page(browser, "admin")
-            admin.goto(base + "/org")
+            admin.click("#reviews-refresh")
             card = admin.locator("#review-list article").filter(has_text=draft)
             card.get_by_text("查看内容和审批记录").click()
             expect(card.locator("pre")).to_contain_text(form["fields"]["motivation"])
-            card.locator("textarea").fill("合成账号审批测试")
-            card.locator("input[type=checkbox]").check()
-            card.get_by_text("批准", exact=True).click()
-            expect(admin.locator("#admin-status")).to_contain_text("审批决定已保存")
-            assert cli("applications", "get", draft)["status"] == "approved"
+
+            def decide(label):
+                card.locator("textarea").fill("请说明可参与时间")
+                card.locator("input[type=checkbox]").check()
+                card.get_by_text(label, exact=True).click()
+
+            decide("开始审批")
+            expect(card).to_contain_text("审批中")
+            expect(card.get_by_text("开始审批")).to_have_count(0)
+            decide("要求补充信息")
+            expect(card).to_contain_text("需要补充信息")
+            expect(card.locator("textarea, input")).to_have_count(0)
+            expect(card.locator("button")).to_have_text(["查看内容和审批记录"])
+            member.click("#applications-refresh")
+            mine = member.locator("#application-list article").filter(has_text=draft)
+            mine.get_by_text("查看内容和审批记录").click()
+            expect(mine.locator("pre")).to_contain_text("请说明可参与时间")
+            mine.get_by_text("补充信息并重提").click()
+            expect(member.locator("#draft-status")).to_contain_text("已载入")
+            member.fill("#field-notes", "周三下午")
+            member.click("#save-draft")
+            expect(member.locator("#confirm-check")).to_be_enabled()
+            expect(member.locator("#submit-application")).to_be_disabled()
+            if outcome == "withdrawn":
+                member.once("dialog", lambda dialog: dialog.accept())
+                mine.get_by_text("撤回申请").click()
+                expect(mine).to_contain_text("已撤回")
+                expect(member.locator("#confirm-check")).to_be_disabled()
+                admin.click("#reviews-refresh")
+            else:
+                member.check("#confirm-check")
+                member.click("#submit-application")
+                expect(mine).to_contain_text("待审批")
+                admin.click("#reviews-refresh")
+                expect(card).to_contain_text("待审批")
+                card.get_by_text("查看内容和审批记录").click()
+                expect(card.locator("pre")).to_contain_text("周三下午")
+                decide("批准")
+                expect(card).to_have_count(0)
+                member.click("#applications-refresh")
+                expect(mine).to_contain_text("已批准")
+            expect(card).to_have_count(0)
+            expect(mine.locator("button")).to_have_text(["查看内容和审批记录"])
+            assert cli("applications", "get", draft)["status"] == outcome
             assert cli("auth", "logout")["server_revoked"] is True
         finally:
             browser.close()

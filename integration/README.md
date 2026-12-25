@@ -7,22 +7,28 @@
 | 用例 | 验收内容 |
 | --- | --- |
 | `test_installed_member_mcp` | Python MCP SDK 通过 stdio 协商、列出并调用全部 7 个工具。用中文检索与准备草稿，CLI 能读取同一份草稿。退出后原 MCP 会话再请求应被拒绝。 |
-| `test_installed_member_browser` | 两个隔离 Chromium 上下文分别登录临时成员和管理员、修改初始密码。成员在网页授权，CLI 试校验并准备草稿。浏览器载入草稿，检查未确认不能提交，再勾选确认、提交与审批，CLI 回读结果。 |
+| `test_installed_member_browser` | 两个隔离 Chromium 上下文分别登录临时成员和管理员、修改初始密码。管理员从空项目目录建项目并开放招募。成员授权 CLI、校验和准备草稿，网页核对确认后提交。开始审批并要求补件后，验证审批人只读、申请人补件重提获批或撤回、终态只读和 CLI 回读。 |
 
 在有成员服务测试依赖的独立开发环境中，从仓库根目录运行。下面的 `mcp` 与 `playwright` 只供测试驱动使用。另建的 `.venv-cli-check` 只安装 wheel。首次在空目录构建，如已有同名测试环境，请另选新名称。不要把 `MEMBER_PLATFORM_TEST_BIN_DIR` 指向不可信的程序目录。
 
 ```sh
 python -m pip install -r server/requirements.txt 'setuptools>=68' wheel 'mcp==1.28.0' 'playwright==1.58.0'
 python -m playwright install chromium
-python -m pip wheel --no-deps --no-index --no-build-isolation ./infra/interface/alethicinsight-cli -w dist
 python -m venv .venv-cli-check
+python -m pip wheel --no-deps --no-index --no-build-isolation ./infra/interface/alethicinsight-cli -w .venv-cli-check/wheels
 ```
+
+构建或安装失败即停止。构建目录必须恰好包含一个本包 wheel，混入旧版本时另建全新目录重跑。测试将安装元数据和两个命令的版本与源码 `alethicinsight_cli/__init__.py` 对照，并核对 MCP 握手版本。
 
 在 POSIX shell 继续运行
 
 ```sh
 export MEMBER_PLATFORM_TEST_BIN_DIR="$PWD/.venv-cli-check/bin"
-"$MEMBER_PLATFORM_TEST_BIN_DIR/python" -m pip install --no-deps --no-index dist/alethicinsight_cli-0.1.2-py3-none-any.whl
+(
+  set -- .venv-cli-check/wheels/alethicinsight_cli-*.whl
+  [ "$#" -eq 1 ] && [ -f "$1" ] || { echo "Expected exactly one CLI wheel" >&2; exit 1; }
+  "$MEMBER_PLATFORM_TEST_BIN_DIR/python" -m pip install --no-deps --no-index "$1"
+) &&
 python -m pytest -q -ra integration/test_member_mcp_host.py
 ```
 
@@ -30,7 +36,10 @@ python -m pytest -q -ra integration/test_member_mcp_host.py
 
 ```powershell
 $env:MEMBER_PLATFORM_TEST_BIN_DIR = (Resolve-Path .venv-cli-check/Scripts).Path
-& "$env:MEMBER_PLATFORM_TEST_BIN_DIR/python.exe" -m pip install --no-deps --no-index dist/alethicinsight_cli-0.1.2-py3-none-any.whl
+$wheels = @(Get-ChildItem .venv-cli-check/wheels/alethicinsight_cli-*.whl -File)
+if ($wheels.Count -ne 1) { throw "Expected exactly one CLI wheel" }
+& "$env:MEMBER_PLATFORM_TEST_BIN_DIR/python.exe" -m pip install --no-deps --no-index $wheels[0].FullName
+if ($LASTEXITCODE -ne 0) { throw "CLI installation failed" }
 python -m pytest -q -ra integration/test_member_mcp_host.py
 ```
 
